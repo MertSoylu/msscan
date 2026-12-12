@@ -1,34 +1,8 @@
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-*.egg
-*.egg-info/
-dist/
-build/
-.eggs/
-
-# Virtual environments
-.venv/
-venv/
-env/
-ENV/
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-
-# IDE
-.vscode/
-.idea/
+/target
+**/*.rs.bk
 *.swp
-*.swo
-
-# Reports (generated at runtime)
-*.html
-
-# OS
 .DS_Store
 Thumbs.db
+.idea/
+.vscode/
+/msscan-report.*

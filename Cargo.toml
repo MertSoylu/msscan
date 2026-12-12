@@ -1,0 +1,28 @@
+[package]
+name = "msscan"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Evidence-first web application security scanner: every finding is proven, with evidence and a copy-paste curl."
+license = "MIT"
+repository = "https://github.com/MertSoylu/msscan"
+homepage = "https://github.com/MertSoylu/msscan"
+readme = "README.md"
+keywords = ["security", "scanner", "dast", "pentest", "xss"]
+categories = ["command-line-utilities", "web-programming"]
+exclude = [".github/", "lab/", "tests/", "docs/"]
+
+[workspace]
+members = [".", "lab"]
+
+[[bin]]
+name = "msscan"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
