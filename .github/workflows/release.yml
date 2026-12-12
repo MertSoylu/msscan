@@ -1,8 +1,9 @@
 name: Release
 
 # Pushing a tag like `v2.0.0` builds the binaries and publishes a GitHub
-# release with them. Running the workflow by hand only builds them (artifacts
-# on the run), which is a safe way to test the pipeline without tagging.
+# release with them. Running the workflow by hand builds, smoke-tests and
+# checks the assets but never publishes: a safe way to test the pipeline
+# without tagging.
 on:
   push:
     tags: ["v*"]
@@ -38,25 +39,42 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
       - name: Build
         run: cargo build --release --locked -p msscan --target ${{ matrix.target }}
+      - name: Smoke test
+        # x86_64 macOS binaries are cross-built on Apple Silicon runners and
+        # may not run there; every other target runs natively.
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="target/$TARGET/release/msscan"
+          [[ "$TARGET" == *windows* ]] && bin="$bin.exe"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')
+          out=$("$bin" --version | tr -d '\r')
+          echo "$out"
+          [ "$out" = "msscan $version" ]
+          "$bin" --list-checks | grep -q "secrets"
       - name: Package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          name="msscan-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="msscan-${GITHUB_REF_NAME}-${TARGET}"
           mkdir -p "dist/$name"
           cp README.md LICENSE CHANGELOG.md "dist/$name/"
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/msscan.exe" "dist/$name/"
+          if [[ "$TARGET" == *windows* ]]; then
+            cp "target/$TARGET/release/msscan.exe" "dist/$name/"
             (cd dist && 7z a "$name.zip" "$name" >/dev/null)
             archive="$name.zip"
           else
-            cp "target/${{ matrix.target }}/release/msscan" "dist/$name/"
+            cp "target/$TARGET/release/msscan" "dist/$name/"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
             archive="$name.tar.gz"
           fi
@@ -78,7 +96,6 @@ jobs:
   release:
     name: publish GitHub release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -87,7 +104,15 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Check the release assets
+        run: |
+          ls -l dist
+          test "$(find dist -name '*.tar.gz' | wc -l)" -eq 3
+          test "$(find dist -name '*.zip' | wc -l)" -eq 1
+          test "$(find dist -name '*.sha256' | wc -l)" -eq 4
+          cd dist && sha256sum -c ./*.sha256
       - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -96,3 +121,7 @@ jobs:
             --title "msscan $GITHUB_REF_NAME" \
             --generate-notes \
             --verify-tag
+      - name: Dry run (manual runs never publish)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          echo "Would run: gh release create <tag> $(echo dist/*) --title 'msscan <tag>' --generate-notes --verify-tag"
