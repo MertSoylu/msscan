@@ -20,6 +20,97 @@ pub const GITHUB_CI: &str = "ghp_C1d3pl0yT0k3nWq8Ez6Rx4Tc2Yv9Ub7In5Om";
 pub const AWS_KEY_ID: &str = "AKIALAB7Q2W9E4R6T8Y1";
 pub const AWS_SECRET: &str = "q8Zp3mV9xL2nR7tW4yB6cD1fG5hJ0sA3eU8iO2uK";
 
+/// Keys for the remaining providers, generated when the lab starts. They are
+/// random per process, so the repository holds no provider-format key at
+/// all: nothing for secret scanners to flag, and nothing that ever was a
+/// credential. `valid` ones are accepted by the mocks, `revoked` ones are
+/// rejected.
+pub struct ProviderKeys {
+    pub gitlab: String,
+    pub stripe: String,
+    pub openai: String,
+    pub anthropic: String,
+    pub slack: String,
+    pub sendgrid: String,
+    pub huggingface: String,
+}
+
+impl ProviderKeys {
+    fn generate() -> Self {
+        // No vowels and no `x`: a random key never spells a placeholder word
+        // such as "example" or "xxxx" that msscan rightly ignores.
+        const ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWZbcdfghjkmnpqrstvwz23456789";
+        let r = |n: usize| -> String {
+            (0..n)
+                .map(|_| ALPHABET[fastrand::usize(..ALPHABET.len())] as char)
+                .collect()
+        };
+        let digits = |n: usize| -> String { (0..n).map(|_| fastrand::char('1'..='9')).collect() };
+        ProviderKeys {
+            gitlab: format!("glpat-{}", r(20)),
+            stripe: format!("sk_live_{}", r(32)),
+            openai: format!("sk-proj-{}", r(100)),
+            anthropic: format!("sk-ant-api03-{}", r(93)),
+            slack: format!("xoxb-{}-{}", digits(12), r(24)),
+            sendgrid: format!("SG.{}.{}", r(22), r(43)),
+            huggingface: format!("hf_{}", r(34)),
+        }
+    }
+
+    pub fn all(&self) -> [&str; 7] {
+        [
+            &self.gitlab,
+            &self.stripe,
+            &self.openai,
+            &self.anthropic,
+            &self.slack,
+            &self.sendgrid,
+            &self.huggingface,
+        ]
+    }
+
+    /// A JS file that ships every key, the way a careless bundle would.
+    fn bundle(&self) -> String {
+        format!(
+            "export const config = {{\n  gitlab: \"{}\",\n  stripe: \"{}\",\n  openai: \"{}\",\n  anthropic: \"{}\",\n  slack: \"{}\",\n  sendgrid: \"{}\",\n  huggingface: \"{}\",\n}};\n",
+            self.gitlab,
+            self.stripe,
+            self.openai,
+            self.anthropic,
+            self.slack,
+            self.sendgrid,
+            self.huggingface
+        )
+    }
+}
+
+static VALID: std::sync::OnceLock<ProviderKeys> = std::sync::OnceLock::new();
+static REVOKED: std::sync::OnceLock<ProviderKeys> = std::sync::OnceLock::new();
+
+/// Keys the provider mocks accept (shipped by the vulnerable lab).
+pub fn valid_keys() -> &'static ProviderKeys {
+    VALID.get_or_init(ProviderKeys::generate)
+}
+
+/// Keys the provider mocks reject (shipped by the safe lab).
+pub fn revoked_keys() -> &'static ProviderKeys {
+    REVOKED.get_or_init(ProviderKeys::generate)
+}
+
+fn header(h: &HeaderMap, name: &str) -> String {
+    h.get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn unauthorized() -> Response {
+    json(
+        StatusCode::UNAUTHORIZED,
+        r#"{"error":{"message":"invalid credentials"}}"#,
+    )
+}
+
 fn host(h: &HeaderMap) -> String {
     h.get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -60,6 +151,17 @@ const OPENAPI: &str = r#"{"swagger":"2.0","paths":{"/":{},"/profiles":{},"/posts
 /// Routes of the vulnerable app.
 pub fn vulnerable<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        .route(
+            "/assets/vendor.js",
+            get(|| async {
+                // Plus one key the provider rejects: it must not be reported.
+                js(format!(
+                    "{}const legacyStripe = \"{}\";\n",
+                    valid_keys().bundle(),
+                    revoked_keys().stripe
+                ))
+            }),
+        )
         .route(
             "/assets/app.js",
             get(|h: HeaderMap| async move {
@@ -150,6 +252,8 @@ export const items = () => fetch("/api/items?category=books").then(r => r.json()
 /// Routes of the safe app: same client code shape, locked-down backends.
 pub fn safe<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        // Every key here was revoked: the providers reject all of them.
+        .route("/assets/vendor.js", get(|| async { js(revoked_keys().bundle()) }))
         .route(
             "/assets/app.js",
             get(|h: HeaderMap| async move {
@@ -211,7 +315,74 @@ pub fn providers<S: Clone + Send + Sync + 'static>() -> Router<S> {
         )
         .route(
             "/mock/stripe/v1/account",
-            get(|| async { json(StatusCode::UNAUTHORIZED, r#"{"error":{"type":"invalid_request_error","message":"Invalid API Key provided"}}"#) }),
+            get(|h: HeaderMap| async move {
+                if bearer(&h) == valid_keys().stripe {
+                    json(StatusCode::OK, r#"{"id":"acct_lab","object":"account"}"#)
+                } else {
+                    json(StatusCode::UNAUTHORIZED, r#"{"error":{"type":"invalid_request_error","message":"Invalid API Key provided"}}"#)
+                }
+            }),
+        )
+        .route(
+            "/mock/gitlab/api/v4/personal_access_tokens/self",
+            get(|h: HeaderMap| async move {
+                if header(&h, "private-token") == valid_keys().gitlab {
+                    json(StatusCode::OK, r#"{"name":"lab-ci","scopes":["read_api"],"active":true}"#)
+                } else {
+                    unauthorized()
+                }
+            }),
+        )
+        .route(
+            "/mock/openai/v1/models",
+            get(|h: HeaderMap| async move {
+                if bearer(&h) == valid_keys().openai {
+                    json(StatusCode::OK, r#"{"object":"list","data":[{"id":"gpt-lab"}]}"#)
+                } else {
+                    unauthorized()
+                }
+            }),
+        )
+        .route(
+            "/mock/anthropic/v1/models",
+            get(|h: HeaderMap| async move {
+                if header(&h, "x-api-key") == valid_keys().anthropic && !header(&h, "anthropic-version").is_empty() {
+                    json(StatusCode::OK, r#"{"data":[{"id":"claude-lab"}],"has_more":false}"#)
+                } else {
+                    unauthorized()
+                }
+            }),
+        )
+        .route(
+            "/mock/slack/api/auth.test",
+            post(|h: HeaderMap| async move {
+                // Slack answers 200 either way and puts the verdict in `ok`.
+                if bearer(&h) == valid_keys().slack {
+                    json(StatusCode::OK, r#"{"ok":true,"team":"lab-team","user":"lab-bot"}"#)
+                } else {
+                    json(StatusCode::OK, r#"{"ok":false,"error":"invalid_auth"}"#)
+                }
+            }),
+        )
+        .route(
+            "/mock/sendgrid/v3/scopes",
+            get(|h: HeaderMap| async move {
+                if bearer(&h) == valid_keys().sendgrid {
+                    json(StatusCode::OK, r#"{"scopes":["mail.send"]}"#)
+                } else {
+                    unauthorized()
+                }
+            }),
+        )
+        .route(
+            "/mock/huggingface/api/whoami-v2",
+            get(|h: HeaderMap| async move {
+                if bearer(&h) == valid_keys().huggingface {
+                    json(StatusCode::OK, r#"{"name":"lab-hf","type":"user"}"#)
+                } else {
+                    unauthorized()
+                }
+            }),
         )
         .route(
             "/mock/sts/",

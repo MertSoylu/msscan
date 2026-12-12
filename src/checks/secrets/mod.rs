@@ -76,7 +76,8 @@ pub const PROVIDERS: &[Provider] = &[
         kind: Kind::OpenAi,
         name: "OpenAI API key",
         pattern: r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}T3BlbkFJ[A-Za-z0-9_\-]{20,}\b|\bsk-(?:proj|svcacct)-[A-Za-z0-9_\-]{80,}\b",
-        grep: "sk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}",
+        // Two alternatives so that `sk-ant-…` (Anthropic) never matches.
+        grep: "sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}",
         severity: Severity::Critical,
     },
     Provider {
@@ -363,16 +364,35 @@ pub fn verdict(kind: Kind, resp: &Response) -> Verdict {
     }
 }
 
+/// The two `grep -E` patterns of the reproduce command: the provider's key
+/// format, then a filter on the start and end that the masked key already
+/// shows, so that the command picks this exact key even when the file holds
+/// several keys of the same kind.
+fn reproduce_patterns(c: &Candidate) -> (&'static str, Option<String>) {
+    let select = crate::util::mask_parts(&c.secret).map(|(start, end)| {
+        format!(
+            "^{}.*{}$",
+            crate::util::ere_escape(&start),
+            crate::util::ere_escape(&end)
+        )
+    });
+    (c.provider.grep, select)
+}
+
 fn verify_command(c: &Candidate, ep: &crate::config::Endpoints) -> String {
+    let (grep, select) = reproduce_patterns(c);
+    let select = select
+        .map(|s| format!(" | grep -E {}", crate::util::shell_quote(&s)))
+        .unwrap_or_default();
     let extract = format!(
-        "KEY=$(curl -s {} | grep -oE {} | head -1)",
+        "KEY=$(curl -s {} | grep -oE {}{select} | head -1)",
         crate::util::shell_quote(c.source.as_str()),
-        crate::util::shell_quote(c.provider.grep)
+        crate::util::shell_quote(grep)
     );
     let verify = match c.provider.kind {
         Kind::GitHub => format!("curl -s {}/user -H \"Authorization: Bearer $KEY\"", ep.github),
         Kind::GitLab => format!("curl -s {}/api/v4/personal_access_tokens/self -H \"PRIVATE-TOKEN: $KEY\"", ep.gitlab),
-        Kind::Stripe => format!("curl -s {}/v1/account -u \"$KEY:\"", ep.stripe),
+        Kind::Stripe => format!("curl -s {}/v1/account -H \"Authorization: Bearer $KEY\"", ep.stripe),
         Kind::OpenAi => format!("curl -s {}/v1/models -H \"Authorization: Bearer $KEY\"", ep.openai),
         Kind::Anthropic => format!("curl -s {}/v1/models -H \"x-api-key: $KEY\" -H 'anthropic-version: 2023-06-01'", ep.anthropic),
         Kind::Slack => format!("curl -s -X POST {}/api/auth.test -H \"Authorization: Bearer $KEY\"", ep.slack),
@@ -465,6 +485,77 @@ fn build(ctx: &ScanContext, c: &Candidate, verdict: &Verdict) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Random key bodies built at runtime: the source holds no
+    /// provider-format string.
+    fn rnd(n: usize) -> String {
+        const A: &[u8] = b"BCDFGHJKLMNPQRSTVWZbcdfghjkmnpqrstvwz23456789";
+        (0..n)
+            .map(|_| A[fastrand::usize(..A.len())] as char)
+            .collect()
+    }
+
+    /// Emulates `grep -oE <format> | grep -E <select> | head -1`.
+    fn reproduce(c: &Candidate, content: &str) -> Option<String> {
+        let (grep, select) = reproduce_patterns(c);
+        let format = Regex::new(grep).unwrap();
+        let select = select.map(|s| Regex::new(&s).unwrap());
+        format
+            .find_iter(content)
+            .map(|m| m.as_str().to_string())
+            .find(|k| select.as_ref().is_none_or(|s| s.is_match(k)))
+    }
+
+    #[test]
+    fn reproduce_command_extracts_exactly_the_reported_key() {
+        let u = Url::parse("https://a.test/app.js").unwrap();
+        // Two keys per provider, and Anthropic keys before OpenAI ones:
+        // the OpenAI format must not pick up `sk-ant-…`.
+        let mut keys = Vec::new();
+        for _ in 0..2 {
+            keys.push(format!("ghp_{}", rnd(36)));
+            keys.push(format!("glpat-{}", rnd(20)));
+            keys.push(format!("sk_live_{}", rnd(30)));
+            keys.push(format!("sk-ant-api03-{}", rnd(93)));
+            keys.push(format!("sk-proj-{}", rnd(100)));
+            keys.push(format!(
+                "xoxb-{}-{}",
+                fastrand::u64(100_000_000_000..999_999_999_999),
+                rnd(24)
+            ));
+            keys.push(format!("SG.{}.{}", rnd(22), rnd(43)));
+            keys.push(format!("hf_{}", rnd(34)));
+        }
+        let content: String = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("const k{i} = \"{k}\";\n"))
+            .collect();
+        let found = find_candidates(&[src(&u, &content)]);
+        assert_eq!(found.len(), keys.len(), "{found:?}");
+        for c in &found {
+            assert_eq!(
+                reproduce(c, &content).as_deref(),
+                Some(c.secret.as_str()),
+                "{:?}",
+                c.provider.kind
+            );
+            let cmd = verify_command(c, &crate::config::Endpoints::default());
+            assert!(
+                !cmd.contains(&c.secret),
+                "the command must not print the key"
+            );
+        }
+    }
+
+    #[test]
+    fn ere_patterns_compile_as_rust_regexes() {
+        // The reproduce command's ERE patterns are also valid Rust regexes,
+        // which is what the test above relies on.
+        for p in PROVIDERS {
+            Regex::new(p.grep).unwrap_or_else(|e| panic!("{}: {e}", p.name));
+        }
+    }
 
     fn src<'a>(url: &'a Url, content: &'a str) -> Source<'a> {
         Source {

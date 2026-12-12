@@ -60,7 +60,7 @@ pub fn router() -> Router {
 }
 
 async fn index() -> Response {
-    let body = r#"<h1>Vulnerable lab</h1><script type="module" src="/assets/app.js"></script>
+    let body = r#"<h1>Vulnerable lab</h1><script type="module" src="/assets/app.js"></script><script src="/assets/vendor.js"></script>
 <ul>
   <li><a href="/redirect?next=/home">redirect</a></li>
   <li><a href="/hop?to=/home">hop</a></li>
