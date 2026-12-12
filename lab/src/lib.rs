@@ -8,6 +8,7 @@
 pub mod common;
 pub mod db;
 pub mod safe;
+pub mod vibe;
 pub mod vulnerable;
 
 use axum::Router;

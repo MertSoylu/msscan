@@ -76,6 +76,10 @@ pub struct Cli {
     /// Do not probe Supabase/Firebase backends found in the target's bundles.
     #[arg(long, help_heading = "Checks")]
     pub no_backend_probes: bool,
+    /// Testing aid: send Firestore and key-provider calls to `<URL>/firestore`
+    /// and `<URL>/mock/<provider>` instead of the real services.
+    #[arg(long, value_name = "URL", hide = true)]
+    pub provider_base: Option<String>,
 
     // --- network ---
     /// Requests per second (0 = unlimited).
@@ -177,6 +181,9 @@ impl Cli {
         cfg.post_forms = !self.no_post;
         cfg.verify_keys = !self.no_verify_keys;
         cfg.backend_probes = !self.no_backend_probes;
+        if let Some(base) = &self.provider_base {
+            cfg.endpoints = crate::config::Endpoints::all_at(base);
+        }
         let mut browser = BrowserOptions {
             enabled: !self.no_browser,
             ..Default::default()

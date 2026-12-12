@@ -9,9 +9,12 @@
 //! [`Confidence::Unverified`]: crate::finding::Confidence::Unverified
 
 pub mod exposed;
+pub mod firebase;
 pub mod headers;
 pub mod redirect;
+pub mod secrets;
 pub mod sqli;
+pub mod supabase;
 pub mod xss;
 
 use crate::browser::BrowserSlot;
@@ -44,6 +47,9 @@ pub fn registry() -> Vec<Box<dyn Check>> {
         Box::new(xss::ReflectedXss),
         Box::new(sqli::SqlInjection),
         Box::new(redirect::OpenRedirect),
+        Box::new(supabase::Supabase),
+        Box::new(firebase::Firebase),
+        Box::new(secrets::LeakedSecrets),
         Box::new(exposed::ExposedFiles),
         Box::new(headers::SecurityHeaders),
     ]
@@ -94,6 +100,40 @@ impl ScanContext {
         &self.injection_points
     }
 
+    /// Every piece of client-side text: bundles, inline scripts, source-map
+    /// sources and HTML pages.
+    pub fn sources(&self) -> Vec<Source<'_>> {
+        let mut out: Vec<Source<'_>> = Vec::new();
+        for s in &self.site.scripts {
+            out.push(Source {
+                url: &s.url,
+                kind: if s.inline {
+                    "inline script"
+                } else {
+                    "JavaScript bundle"
+                },
+                content: &s.content,
+            });
+        }
+        for s in &self.site.source_maps {
+            out.push(Source {
+                url: &s.url,
+                kind: "source map",
+                content: &s.content,
+            });
+        }
+        for p in &self.site.pages {
+            if p.content_type.is_empty() || p.content_type.contains("html") {
+                out.push(Source {
+                    url: &p.url,
+                    kind: "HTML page",
+                    content: &p.body,
+                });
+            }
+        }
+        out
+    }
+
     /// Report a finding. Duplicates (same id) are dropped, and an
     /// unverified finding is dropped when the same issue is already confirmed.
     pub fn report(&self, finding: Finding) {
@@ -132,6 +172,14 @@ impl ScanContext {
     pub fn take_findings(&self) -> Vec<Finding> {
         std::mem::take(&mut *self.findings.lock().expect("findings lock"))
     }
+}
+
+/// A piece of client-side text a check can search.
+#[derive(Debug, Clone, Copy)]
+pub struct Source<'a> {
+    pub url: &'a url::Url,
+    pub kind: &'static str,
+    pub content: &'a str,
 }
 
 /// What [`ScanContext::finish`] learned about the run.

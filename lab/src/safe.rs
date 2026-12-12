@@ -45,6 +45,7 @@ pub fn router() -> Router {
         .route("/strict", get(strict))
         // SPA catch-all: every unknown path (including /.env and /.git/HEAD)
         // returns the app shell with status 200.
+        .merge(crate::vibe::safe())
         .fallback(get(spa_shell))
         .with_state(Db::open())
         .layer(axum::middleware::map_response(|r: Response| async {
@@ -57,7 +58,7 @@ fn is_local_path(p: &str) -> bool {
 }
 
 async fn index() -> Response {
-    let body = r#"<h1>Safe lab</h1>
+    let body = r#"<h1>Safe lab</h1><script type="module" src="/assets/app.js"></script>
 <ul>
   <li><a href="/redirect?next=/home">redirect</a></li>
   <li><a href="/go?url=/home">meta refresh</a></li>

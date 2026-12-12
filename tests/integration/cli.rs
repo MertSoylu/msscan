@@ -5,12 +5,20 @@ fn msscan() -> Command {
     Command::cargo_bin("msscan").unwrap()
 }
 
+/// The binary, with every third-party call pointed at the lab's mocks: tests
+/// never talk to real providers.
+fn msscan_at(lab: &str) -> Command {
+    let mut c = msscan();
+    c.args(["--provider-base", lab]);
+    c
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn json_output_and_exit_code() {
     let lab = msscan_lab::spawn_vulnerable().await;
     let url = lab.url();
     let out = tokio::task::spawn_blocking(move || {
-        msscan()
+        msscan_at(&url)
             .args([
                 &url,
                 "--rate",
@@ -45,7 +53,7 @@ async fn safe_target_exits_zero_and_writes_reports() {
     let sarif = dir.path().join("out.sarif");
     let (md2, sarif2) = (md.clone(), sarif.clone());
     let out = tokio::task::spawn_blocking(move || {
-        msscan()
+        msscan_at(&url)
             .args([&url, "--rate", "0", "--no-browser", "--no-tui"])
             .arg("--report")
             .arg(&md2)
