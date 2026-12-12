@@ -12,6 +12,90 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, OnceCell};
 
+/// The PAC result token (`PROXY host:port`, …) for a proxy URL.
+fn pac_proxy_token(proxy: &str) -> Option<String> {
+    let u = url::Url::parse(proxy).ok()?;
+    let host = u.host_str()?;
+    let port = u.port_or_known_default().or(match u.scheme() {
+        "socks5" | "socks5h" | "socks4" | "socks" => Some(1080),
+        _ => None,
+    })?;
+    let kind = match u.scheme() {
+        "http" => "PROXY",
+        "https" => "HTTPS",
+        "socks5" | "socks5h" => "SOCKS5",
+        "socks4" | "socks" => "SOCKS",
+        _ => return None,
+    };
+    Some(format!("{kind} {host}:{port}"))
+}
+
+/// The proxy auto-config script headless Chrome runs with.
+///
+/// In-scope hosts go through `--proxy` if given, else through the
+/// `HTTP(S)_PROXY` environment variables (honouring `NO_PROXY`), else
+/// directly. Everything else, including whatever the browser process itself
+/// might try to reach, is sent to a closed local port and fails: Chrome
+/// never falls back to a direct connection unless the script says so.
+pub fn pac_script(
+    scope: &crate::scope::Scope,
+    proxy: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    let var = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|n| env(n).filter(|v| !v.trim().is_empty()))
+    };
+    let js = |s: &str| serde_json::to_string(s).unwrap_or_default();
+    let mut body = format!(
+        "function FindProxyForURL(url, host) {{\n  var h = host.toLowerCase();\n  if (!({})) return \"PROXY 127.0.0.1:9\";\n",
+        scope.pac_condition("h")
+    );
+    if let Some(token) = proxy.and_then(pac_proxy_token) {
+        body.push_str(&format!("  return {};\n}}\n", js(&token)));
+        return body;
+    }
+    let no_proxy: Vec<String> = var(["NO_PROXY", "no_proxy"])
+        .unwrap_or_default()
+        .split(',')
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && !e.contains('/'))
+        .map(|e| {
+            let e = e.trim_start_matches("*.").trim_start_matches('.');
+            // Drop a `:port` suffix, but keep IPv6 literals intact.
+            match e.rsplit_once(':') {
+                Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => {
+                    h.to_string()
+                }
+                _ => e.trim_start_matches('[').trim_end_matches(']').to_string(),
+            }
+        })
+        .collect();
+    if !no_proxy.is_empty() {
+        body.push_str(&format!(
+            "  var np = {};\n  for (var i = 0; i < np.length; i++) {{\n    if (np[i] == \"*\" || h == np[i] || dnsDomainIs(h, \".\" + np[i])) return \"DIRECT\";\n  }}\n",
+            serde_json::to_string(&no_proxy).unwrap_or_else(|_| "[]".into())
+        ));
+    }
+    let https = var(["HTTPS_PROXY", "https_proxy"]).and_then(|p| pac_proxy_token(&p));
+    let http = var(["HTTP_PROXY", "http_proxy"]).and_then(|p| pac_proxy_token(&p));
+    if let Some(t) = https {
+        body.push_str(&format!(
+            "  if (url.substring(0, 6) == \"https:\") return {};\n",
+            js(&t)
+        ));
+    }
+    if let Some(t) = http {
+        body.push_str(&format!(
+            "  if (url.substring(0, 5) == \"http:\") return {};\n",
+            js(&t)
+        ));
+    }
+    body.push_str("  return \"DIRECT\";\n}\n");
+    body
+}
+
 /// What happened when a request was loaded in the browser.
 #[derive(Debug, Clone, Default)]
 pub struct Verification {
@@ -155,7 +239,8 @@ mod imp {
     const SETTLE: Duration = Duration::from_millis(600);
 
     pub struct Verifier {
-        browser: Mutex<Browser>,
+        /// `None` once closed. Dropping the `Browser` kills Chrome.
+        browser: Mutex<Option<Browser>>,
         handler: tokio::task::JoinHandle<()>,
         client: HttpClient,
         slots: Semaphore,
@@ -220,8 +305,14 @@ mod imp {
             if !insecure {
                 b = b.respect_https_errors();
             }
-            if let Some(p) = proxy {
-                b = b.arg(format!("--proxy-server={p}"));
+            {
+                use base64::Engine as _;
+                let pac =
+                    super::pac_script(client.scope(), proxy.as_deref(), &|k| std::env::var(k).ok());
+                b = b.arg(format!(
+                    "--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(pac)
+                ));
             }
             b = b.arg(format!("--user-agent={}", client.user_agent()));
             b = b.arg(format!(
@@ -238,7 +329,7 @@ mod imp {
                 }
             });
             Ok(Verifier {
-                browser: Mutex::new(browser),
+                browser: Mutex::new(Some(browser)),
                 handler,
                 client,
                 slots: Semaphore::new(2),
@@ -257,6 +348,8 @@ mod imp {
             let page = {
                 let browser = self.browser.lock().await;
                 browser
+                    .as_ref()
+                    .ok_or("browser already closed")?
                     .new_page("about:blank")
                     .await
                     .map_err(|e| e.to_string())?
@@ -389,11 +482,28 @@ mod imp {
         }
 
         pub async fn close(&self) {
-            let mut b = self.browser.lock().await;
-            let _ = b.close().await;
-            let _ = b.wait().await;
+            if let Some(mut b) = self.browser.lock().await.take() {
+                let _ = b.close().await;
+                let _ = b.wait().await;
+            }
             self.handler.abort();
             let _ = std::fs::remove_dir_all(&self.profile);
+        }
+    }
+
+    /// When a scan is cancelled (`q` in the TUI, a dropped task) `close()`
+    /// never runs: kill Chrome and remove its temporary profile here.
+    impl Drop for Verifier {
+        fn drop(&mut self) {
+            self.handler.abort();
+            drop(self.browser.get_mut().take());
+            // Chrome was just killed; give it a moment to let go of files.
+            for _ in 0..10 {
+                if std::fs::remove_dir_all(&self.profile).is_ok() || !self.profile.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }
@@ -419,5 +529,82 @@ mod imp {
             Ok(Verification::default())
         }
         pub async fn close(&self) {}
+    }
+}
+
+#[cfg(test)]
+mod pac_tests {
+    use super::pac_script;
+    use crate::scope::Scope;
+    use std::collections::HashMap;
+
+    fn scope() -> Scope {
+        Scope::for_target(&url::Url::parse("https://app.example.com/").unwrap())
+    }
+
+    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn out_of_scope_always_goes_to_a_dead_proxy() {
+        let pac = pac_script(&scope(), None, &env(&[]));
+        assert!(
+            pac.contains(r#"if (!(h == "app.example.com")) return "PROXY 127.0.0.1:9";"#),
+            "{pac}"
+        );
+        assert!(pac.trim_end().ends_with("return \"DIRECT\";\n}"), "{pac}");
+        assert!(
+            !pac.contains("; DIRECT"),
+            "no fallback to a direct connection"
+        );
+    }
+
+    #[test]
+    fn user_proxy_wins_for_in_scope_hosts() {
+        let pac = pac_script(
+            &scope(),
+            Some("http://127.0.0.1:8080"),
+            &env(&[("HTTPS_PROXY", "http://corp:3128")]),
+        );
+        assert!(pac.contains(r#"return "PROXY 127.0.0.1:8080";"#), "{pac}");
+        assert!(!pac.contains("corp"));
+        let socks = pac_script(&scope(), Some("socks5://10.0.0.1:9050"), &env(&[]));
+        assert!(
+            socks.contains(r#"return "SOCKS5 10.0.0.1:9050";"#),
+            "{socks}"
+        );
+    }
+
+    #[test]
+    fn environment_proxy_and_no_proxy_are_honoured() {
+        let pac = pac_script(
+            &scope(),
+            None,
+            &env(&[
+                ("https_proxy", "http://corp:3128"),
+                ("HTTP_PROXY", "http://corp:3129"),
+                (
+                    "NO_PROXY",
+                    "localhost, .internal.example, *.svc:8443,10.0.0.0/8,[::1]",
+                ),
+            ]),
+        );
+        assert!(
+            pac.contains(r#"var np = ["localhost","internal.example","svc","::1"];"#),
+            "{pac}"
+        );
+        assert!(
+            pac.contains(r#"if (url.substring(0, 6) == "https:") return "PROXY corp:3128";"#),
+            "{pac}"
+        );
+        assert!(
+            pac.contains(r#"if (url.substring(0, 5) == "http:") return "PROXY corp:3129";"#),
+            "{pac}"
+        );
     }
 }
