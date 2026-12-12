@@ -55,11 +55,12 @@ pub fn router() -> Router {
                 )
             }),
         )
+        .merge(crate::vibe::vulnerable())
         .with_state(Db::open())
 }
 
 async fn index() -> Response {
-    let body = r#"<h1>Vulnerable lab</h1>
+    let body = r#"<h1>Vulnerable lab</h1><script type="module" src="/assets/app.js"></script>
 <ul>
   <li><a href="/redirect?next=/home">redirect</a></li>
   <li><a href="/hop?to=/home">hop</a></li>

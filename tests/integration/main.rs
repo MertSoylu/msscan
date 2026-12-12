@@ -10,5 +10,6 @@ mod exposed;
 mod headers;
 mod redirect;
 mod sqli;
+mod vibe;
 mod xss;
 mod zero_false_positives;

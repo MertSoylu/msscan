@@ -333,7 +333,7 @@ impl HttpClient {
             .map_err(|e| HttpError::Transport(e.to_string()))?;
         self.limiter.acquire().await;
         self.stats.requests.fetch_add(1, Ordering::Relaxed);
-        if external {
+        if external && !self.scope.allows(&req.url) {
             self.stats.external_requests.fetch_add(1, Ordering::Relaxed);
         }
         let result = self.execute_inner(req, external).await;
