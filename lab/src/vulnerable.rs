@@ -17,6 +17,7 @@ pub fn router() -> Router {
         // --- Reflected XSS ---
         // Raw in HTML text.
         .route("/search", get(xss_search))
+        .route("/agent", get(xss_agent))
         // Raw in a double-quoted attribute.
         .route("/profile", get(xss_profile))
         // Raw in a single-quoted JavaScript string.
@@ -59,6 +60,23 @@ pub fn router() -> Router {
         .with_state(Db::open())
 }
 
+/// Reflected XSS that only answers clients identifying as msscan: a
+/// confirmed finding here proves headless Chrome sends msscan's User-Agent.
+async fn xss_agent(
+    headers: axum::http::HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !ua.starts_with("msscan/") {
+        return html(page("agent", "<p>Unsupported client.</p>"));
+    }
+    let q = q.get("q").cloned().unwrap_or_default();
+    html(page("agent", &format!("<p>Results for {q}</p>")))
+}
+
 async fn index() -> Response {
     let body = r#"<h1>Vulnerable lab</h1><script type="module" src="/assets/app.js"></script><script src="/assets/vendor.js"></script>
 <ul>
@@ -66,6 +84,7 @@ async fn index() -> Response {
   <li><a href="/hop?to=/home">hop</a></li>
   <li><a href="/go?url=/home">meta refresh</a></li>
   <li><a href="/search?q=hello">search</a></li>
+  <li><a href="/agent?q=hello">agent</a></li>
   <li><a href="/profile?name=lab">profile</a></li>
   <li><a href="/widget?cb=init">widget</a></li>
   <li><a href="/link?url=/home">link</a></li>

@@ -12,6 +12,41 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, OnceCell};
 
+/// Chrome switches, without the leading `--` (chromiumoxide adds it). Based
+/// on chromiumoxide's/puppeteer's defaults, plus everything that stops
+/// background traffic. Each switch name appears once.
+pub const CHROME_SWITCHES: &[&str] = &[
+    "disable-background-networking",
+    "enable-features=NetworkService,NetworkServiceInProcess",
+    "disable-features=TranslateUI,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
+    "disable-background-timer-throttling",
+    "disable-backgrounding-occluded-windows",
+    "disable-breakpad",
+    "disable-client-side-phishing-detection",
+    "disable-component-extensions-with-background-pages",
+    "disable-component-update",
+    "disable-default-apps",
+    "disable-dev-shm-usage",
+    "disable-domain-reliability",
+    "disable-gpu",
+    "disable-hang-monitor",
+    "disable-ipc-flooding-protection",
+    "disable-popup-blocking",
+    "disable-prompt-on-repost",
+    "disable-renderer-backgrounding",
+    "disable-sync",
+    "enable-automation",
+    "force-color-profile=srgb",
+    "lang=en_US",
+    "metrics-recording-only",
+    "no-default-browser-check",
+    "no-first-run",
+    "no-pings",
+    "password-store=basic",
+    "safebrowsing-disable-auto-update",
+    "use-mock-keychain",
+];
+
 /// The PAC result token (`PROXY host:port`, …) for a proxy URL.
 fn pac_proxy_token(proxy: &str) -> Option<String> {
     let u = url::Url::parse(proxy).ok()?;
@@ -279,23 +314,11 @@ mod imp {
                 .user_data_dir(&profile)
                 .launch_timeout(Duration::from_secs(30))
                 .request_timeout(Duration::from_secs(20))
-                .args([
-                    "--disable-gpu",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--disable-background-networking",
-                    "--disable-sync",
-                    "--disable-component-update",
-                    "--disable-default-apps",
-                    "--disable-dev-shm-usage",
-                    "--metrics-recording-only",
-                    "--no-pings",
-                    "--disable-breakpad",
-                    "--disable-domain-reliability",
-                    "--disable-client-side-phishing-detection",
-                    "--disable-features=OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater",
-                    "--safebrowsing-disable-auto-update",
-                ]);
+                // chromiumoxide's defaults are replaced by our own full list
+                // (CHROME_SWITCHES): its builder keys switches by name, so a
+                // second `disable-features` would race with its default one.
+                .disable_default_args()
+                .args(super::CHROME_SWITCHES.iter().copied());
             if let Some(p) = &opts.chrome_path {
                 b = b.chrome_executable(p);
             }
@@ -310,13 +333,14 @@ mod imp {
                 let pac =
                     super::pac_script(client.scope(), proxy.as_deref(), &|k| std::env::var(k).ok());
                 b = b.arg(format!(
-                    "--proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,{}",
+                    "proxy-pac-url=data:application/x-ns-proxy-autoconfig;base64,{}",
                     base64::engine::general_purpose::STANDARD.encode(pac)
                 ));
             }
-            b = b.arg(format!("--user-agent={}", client.user_agent()));
+            // chromiumoxide adds the leading `--` itself.
+            b = b.arg(format!("user-agent={}", client.user_agent()));
             b = b.arg(format!(
-                "--host-resolver-rules={}",
+                "host-resolver-rules={}",
                 client.scope().chrome_host_resolver_rules()
             ));
             let config = b.build()?;
@@ -529,6 +553,31 @@ mod imp {
             Ok(Verification::default())
         }
         pub async fn close(&self) {}
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::CHROME_SWITCHES;
+    use std::collections::HashSet;
+
+    #[test]
+    fn switches_have_no_leading_dashes_and_unique_names() {
+        // chromiumoxide prefixes `--`; a switch written as `--x` reaches
+        // Chrome as `----x` and is silently ignored.
+        let mut names = HashSet::new();
+        for s in CHROME_SWITCHES {
+            assert!(!s.starts_with('-'), "{s}");
+            let name = s.split('=').next().unwrap();
+            assert!(names.insert(name), "duplicate switch {name}");
+        }
+        for must in [
+            "disable-background-networking",
+            "disable-component-update",
+            "no-pings",
+        ] {
+            assert!(names.contains(must), "{must}");
+        }
     }
 }
 

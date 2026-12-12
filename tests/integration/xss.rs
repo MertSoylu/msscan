@@ -21,6 +21,8 @@ async fn confirms_reflected_xss_by_execution_in_chrome() {
         "/title",
         "/guestbook",
         "/link",
+        // Only reflects for msscan's User-Agent: proves Chrome sends it.
+        "/agent",
     ] {
         assert!(
             paths.contains(&want.to_string()),
