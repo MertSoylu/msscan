@@ -11,7 +11,10 @@
 pub mod exposed;
 pub mod headers;
 pub mod redirect;
+pub mod sqli;
+pub mod xss;
 
+use crate::browser::BrowserSlot;
 use crate::config::ScanConfig;
 use crate::events::{EventSink, Progress, ScanEvent};
 use crate::finding::{Confidence, Finding};
@@ -38,6 +41,8 @@ pub trait Check: Send + Sync {
 /// Every built-in check, in the order they are listed.
 pub fn registry() -> Vec<Box<dyn Check>> {
     vec![
+        Box::new(xss::ReflectedXss),
+        Box::new(sqli::SqlInjection),
         Box::new(redirect::OpenRedirect),
         Box::new(exposed::ExposedFiles),
         Box::new(headers::SecurityHeaders),
@@ -52,6 +57,8 @@ pub struct ScanContext {
     pub site: Arc<SiteMap>,
     pub events: EventSink,
     pub progress: Arc<Progress>,
+    /// Headless Chrome, launched on first use.
+    pub browser: BrowserSlot,
     injection_points: Vec<InjectionPoint>,
     findings: Mutex<Vec<Finding>>,
 }
@@ -65,7 +72,14 @@ impl ScanContext {
         progress: Arc<Progress>,
     ) -> Self {
         let injection_points = site.injection_points(config.post_forms, MAX_INJECTION_POINTS);
+        let browser = BrowserSlot::new(
+            config.browser.clone(),
+            client.clone(),
+            config.client.proxy.clone(),
+            config.client.insecure,
+        );
         ScanContext {
+            browser,
             config,
             client,
             site,
@@ -110,9 +124,9 @@ impl ScanContext {
 
     /// Release shared resources (the headless browser) once all checks ran.
     pub async fn finish(&self) -> FinishInfo {
-        FinishInfo {
-            browser_used: false,
-        }
+        let browser_used = self.browser.launched();
+        self.browser.shutdown().await;
+        FinishInfo { browser_used }
     }
 
     pub fn take_findings(&self) -> Vec<Finding> {
@@ -122,7 +136,7 @@ impl ScanContext {
 
 /// What [`ScanContext::finish`] learned about the run.
 pub struct FinishInfo {
-    /// Whether headless Chrome was available to verify findings.
+    /// Whether headless Chrome was started to verify findings.
     pub browser_used: bool,
 }
 

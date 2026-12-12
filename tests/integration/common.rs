@@ -31,7 +31,6 @@ pub fn proven<'a>(r: &'a ScanReport, rule: &str) -> Vec<&'a Finding> {
         .collect()
 }
 
-#[allow(dead_code)]
 pub fn with_rule<'a>(r: &'a ScanReport, rule: &str) -> Vec<&'a Finding> {
     r.findings.iter().filter(|f| f.rule_id == rule).collect()
 }
@@ -61,4 +60,29 @@ pub fn assert_confirmed(f: &Finding) {
     assert!(!f.curl.is_empty(), "finding without curl: {f:?}");
     assert!(!f.evidence.summary.is_empty());
     assert!(!f.cwe.is_empty());
+}
+
+/// Config with headless Chrome enabled. Returns `None` (test skipped) when
+/// Chrome is not installed, unless `MSSCAN_REQUIRE_CHROME` is set (CI).
+pub fn chrome_required() -> bool {
+    std::env::var_os("MSSCAN_REQUIRE_CHROME").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+pub fn with_browser(mut c: ScanConfig) -> ScanConfig {
+    c.browser.enabled = true;
+    c
+}
+
+/// Panics if Chrome was required but not started; returns false to skip.
+pub fn browser_ran(r: &ScanReport, test: &str) -> bool {
+    if r.browser_verification {
+        return true;
+    }
+    assert!(
+        !chrome_required(),
+        "{test}: headless Chrome was required but did not start: {:?}",
+        r.warnings
+    );
+    eprintln!("{test}: skipped, Chrome not available");
+    false
 }

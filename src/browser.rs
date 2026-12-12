@@ -1,0 +1,419 @@
+//! Headless Chrome verification for XSS.
+//!
+//! A payload counts as executed only when the browser actually ran it:
+//! `alert`/`confirm`/`prompt` are replaced before any page script runs, and
+//! the payload's unique numeric marker must show up in the recorded calls
+//! (JavaScript dialogs are captured too, as a fallback). Requests the page
+//! makes outside the scan scope are blocked.
+
+use crate::config::BrowserOptions;
+use crate::http::{HttpClient, Request};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{Mutex, OnceCell};
+
+/// What happened when a request was loaded in the browser.
+#[derive(Debug, Clone, Default)]
+pub struct Verification {
+    /// The marker was observed (the payload ran).
+    pub executed: bool,
+    /// Every alert/confirm/prompt argument seen.
+    pub calls: Vec<String>,
+}
+
+/// Lazily launched, shared browser. If Chrome cannot be started the slot
+/// stays empty and checks fall back to unverified findings.
+pub struct BrowserSlot {
+    opts: BrowserOptions,
+    client: HttpClient,
+    proxy: Option<String>,
+    insecure: bool,
+    cell: OnceCell<Option<Arc<imp::Verifier>>>,
+    used: AtomicBool,
+    error: Mutex<Option<String>>,
+}
+
+impl BrowserSlot {
+    pub fn new(
+        opts: BrowserOptions,
+        client: HttpClient,
+        proxy: Option<String>,
+        insecure: bool,
+    ) -> Self {
+        BrowserSlot {
+            opts,
+            client,
+            proxy,
+            insecure,
+            cell: OnceCell::new(),
+            used: AtomicBool::new(false),
+            error: Mutex::new(None),
+        }
+    }
+
+    /// Whether verification is possible (launches Chrome on first call).
+    pub async fn available(&self) -> bool {
+        self.verifier().await.is_some()
+    }
+
+    async fn verifier(&self) -> Option<Arc<imp::Verifier>> {
+        if !self.opts.enabled {
+            return None;
+        }
+        self.cell
+            .get_or_init(|| async {
+                match imp::Verifier::launch(
+                    &self.opts,
+                    self.client.clone(),
+                    self.proxy.clone(),
+                    self.insecure,
+                )
+                .await
+                {
+                    Ok(v) => Some(Arc::new(v)),
+                    Err(e) => {
+                        *self.error.lock().await = Some(e);
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
+    }
+
+    /// Why Chrome could not be started, if a launch was attempted and failed.
+    pub async fn launch_error(&self) -> Option<String> {
+        self.error.lock().await.clone()
+    }
+
+    /// Load `req` and report whether `marker` was passed to alert/confirm/prompt.
+    /// `click_js_links` also clicks `javascript:` links containing the marker,
+    /// as a user would.
+    pub async fn verify(
+        &self,
+        req: &Request,
+        marker: &str,
+        click_js_links: bool,
+    ) -> Option<Verification> {
+        let v = self.verifier().await?;
+        self.used.store(true, Ordering::Relaxed);
+        // A failed load counts as "did not execute": nothing is claimed.
+        Some(
+            v.verify(req, marker, click_js_links)
+                .await
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn was_used(&self) -> bool {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// True if Chrome was started during this scan.
+    pub fn launched(&self) -> bool {
+        matches!(self.cell.get(), Some(Some(_)))
+    }
+
+    pub async fn shutdown(&self) {
+        if let Some(Some(v)) = self.cell.get() {
+            v.close().await;
+        }
+    }
+}
+
+/// Script installed before any page script runs.
+pub const INIT_SCRIPT: &str = r#"(() => {
+  const hits = [];
+  try { Object.defineProperty(window, '__msscanHits', { value: hits, configurable: false }); } catch (e) {}
+  const rec = (m) => { try { hits.push(String(m)); } catch (e) {} };
+  window.alert = function (m) { rec(m); };
+  window.confirm = function (m) { rec(m); return true; };
+  window.prompt = function (m) { rec(m); return null; };
+})();"#;
+
+#[cfg(feature = "browser")]
+mod imp {
+    use super::{INIT_SCRIPT, Verification};
+    use crate::config::BrowserOptions;
+    use crate::http::{HttpClient, Request};
+    use base64::Engine;
+    use chromiumoxide::browser::{Browser, BrowserConfig};
+    use chromiumoxide::cdp::browser_protocol::fetch::{
+        ContinueRequestParams, EventRequestPaused, FailRequestParams, HeaderEntry,
+    };
+    use chromiumoxide::cdp::browser_protocol::network::{ErrorReason, ResourceType};
+    use chromiumoxide::cdp::browser_protocol::page::{
+        EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
+    };
+    use futures::StreamExt;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{Mutex, Semaphore};
+
+    const NAV_TIMEOUT: Duration = Duration::from_secs(15);
+    const SETTLE: Duration = Duration::from_millis(600);
+
+    pub struct Verifier {
+        browser: Mutex<Browser>,
+        handler: tokio::task::JoinHandle<()>,
+        client: HttpClient,
+        slots: Semaphore,
+        profile: PathBuf,
+    }
+
+    fn running_as_root() -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+                return status
+                    .lines()
+                    .find(|l| l.starts_with("Uid:"))
+                    .and_then(|l| l.split_whitespace().nth(2))
+                    == Some("0");
+            }
+        }
+        false
+    }
+
+    impl Verifier {
+        pub async fn launch(
+            opts: &BrowserOptions,
+            client: HttpClient,
+            proxy: Option<String>,
+            insecure: bool,
+        ) -> Result<Self, String> {
+            let profile = std::env::temp_dir().join(format!(
+                "msscan-chrome-{}-{}",
+                std::process::id(),
+                crate::util::token("", 6)
+            ));
+            let mut b = BrowserConfig::builder()
+                .new_headless_mode()
+                .enable_request_intercept()
+                .user_data_dir(&profile)
+                .launch_timeout(Duration::from_secs(30))
+                .request_timeout(Duration::from_secs(20))
+                .args([
+                    "--disable-gpu",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-background-networking",
+                    "--disable-sync",
+                    "--disable-component-update",
+                    "--disable-default-apps",
+                    "--disable-dev-shm-usage",
+                    "--metrics-recording-only",
+                    "--no-pings",
+                    "--disable-breakpad",
+                    "--disable-domain-reliability",
+                    "--disable-client-side-phishing-detection",
+                    "--disable-features=OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater",
+                    "--safebrowsing-disable-auto-update",
+                ]);
+            if let Some(p) = &opts.chrome_path {
+                b = b.chrome_executable(p);
+            }
+            if opts.no_sandbox || running_as_root() {
+                b = b.no_sandbox();
+            }
+            if !insecure {
+                b = b.respect_https_errors();
+            }
+            if let Some(p) = proxy {
+                b = b.arg(format!("--proxy-server={p}"));
+            }
+            b = b.arg(format!("--user-agent={}", client.user_agent()));
+            let config = b.build()?;
+            let (browser, mut handler) = Browser::launch(config)
+                .await
+                .map_err(|e| format!("could not start Chrome: {e}"))?;
+            let handler = tokio::spawn(async move {
+                while let Some(ev) = handler.next().await {
+                    let _ = ev;
+                }
+            });
+            Ok(Verifier {
+                browser: Mutex::new(browser),
+                handler,
+                client,
+                slots: Semaphore::new(2),
+                profile,
+            })
+        }
+
+        pub async fn verify(
+            &self,
+            req: &Request,
+            marker: &str,
+            click_js_links: bool,
+        ) -> Result<Verification, String> {
+            let _slot = self.slots.acquire().await.map_err(|e| e.to_string())?;
+            self.client.throttle().await;
+            let page = {
+                let browser = self.browser.lock().await;
+                browser
+                    .new_page("about:blank")
+                    .await
+                    .map_err(|e| e.to_string())?
+            };
+            let page = Arc::new(page);
+            let result = self.run_on(&page, req, marker, click_js_links).await;
+            if let Ok(p) = Arc::try_unwrap(page) {
+                let _ = p.close().await;
+            }
+            result
+        }
+
+        async fn run_on(
+            &self,
+            page: &Arc<chromiumoxide::Page>,
+            req: &Request,
+            marker: &str,
+            click_js_links: bool,
+        ) -> Result<Verification, String> {
+            let mut paused = page
+                .event_listener::<EventRequestPaused>()
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut dialogs = page
+                .event_listener::<EventJavascriptDialogOpening>()
+                .await
+                .map_err(|e| e.to_string())?;
+            page.evaluate_on_new_document(INIT_SCRIPT)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            // Interception: enforce scope, and turn the first document
+            // request into the POST we want to replay.
+            let scope = self.client.scope().clone();
+            let body = req.body.clone();
+            let interceptor_page = page.clone();
+            let interceptor = tokio::spawn(async move {
+                let mut first_document = true;
+                while let Some(ev) = paused.next().await {
+                    let allowed = url::Url::parse(&ev.request.url)
+                        .map(|u| scope.allows(&u) || u.scheme() == "data" || u.scheme() == "about")
+                        .unwrap_or(false);
+                    if !allowed {
+                        let _ = interceptor_page
+                            .execute(FailRequestParams::new(
+                                ev.request_id.clone(),
+                                ErrorReason::BlockedByClient,
+                            ))
+                            .await;
+                        continue;
+                    }
+                    let mut cont = ContinueRequestParams::new(ev.request_id.clone());
+                    if first_document && ev.resource_type == ResourceType::Document {
+                        first_document = false;
+                        if let Some(b) = &body {
+                            cont.method = Some("POST".into());
+                            cont.post_data = Some(
+                                base64::engine::general_purpose::STANDARD
+                                    .encode(b.data.as_bytes())
+                                    .into(),
+                            );
+                            let mut headers: Vec<HeaderEntry> = ev
+                                .request
+                                .headers
+                                .inner()
+                                .as_object()
+                                .map(|o| {
+                                    o.iter()
+                                        .filter(|(k, _)| !k.eq_ignore_ascii_case("content-type"))
+                                        .map(|(k, v)| {
+                                            HeaderEntry::new(
+                                                k.clone(),
+                                                v.as_str().unwrap_or_default(),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            headers.push(HeaderEntry::new("Content-Type", b.content_type.clone()));
+                            cont.headers = Some(headers);
+                        }
+                    }
+                    let _ = interceptor_page.execute(cont).await;
+                }
+            });
+
+            let dialog_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+            let dialog_page = page.clone();
+            let dialog_store = dialog_calls.clone();
+            let dialog_task = tokio::spawn(async move {
+                while let Some(ev) = dialogs.next().await {
+                    dialog_store.lock().await.push(ev.message.clone());
+                    let _ = dialog_page
+                        .execute(HandleJavaScriptDialogParams::new(true))
+                        .await;
+                }
+            });
+
+            let nav = tokio::time::timeout(NAV_TIMEOUT, page.goto(req.url.as_str())).await;
+            if nav.is_ok() {
+                tokio::time::sleep(SETTLE).await;
+                if click_js_links {
+                    let js = format!(
+                        "(() => {{ for (const e of document.querySelectorAll('[href],[action],[formaction],[src]')) {{ \
+                           for (const a of ['href','action','formaction','src']) {{ const v = e.getAttribute(a) || ''; \
+                             if (/^\\s*javascript:/i.test(v) && v.includes('{marker}')) {{ try {{ e.click(); }} catch (x) {{}} }} }} }} }})()"
+                    );
+                    let _ = tokio::time::timeout(Duration::from_secs(5), page.evaluate(js)).await;
+                    tokio::time::sleep(SETTLE).await;
+                }
+            }
+            let mut calls: Vec<String> = match tokio::time::timeout(
+                Duration::from_secs(5),
+                page.evaluate("JSON.stringify(window.__msscanHits || [])"),
+            )
+            .await
+            {
+                Ok(Ok(v)) => v
+                    .into_value::<String>()
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            calls.extend(dialog_calls.lock().await.iter().cloned());
+            interceptor.abort();
+            dialog_task.abort();
+            let executed = calls.iter().any(|c| c.trim() == marker);
+            Ok(Verification { executed, calls })
+        }
+
+        pub async fn close(&self) {
+            let mut b = self.browser.lock().await;
+            let _ = b.close().await;
+            let _ = b.wait().await;
+            self.handler.abort();
+            let _ = std::fs::remove_dir_all(&self.profile);
+        }
+    }
+}
+
+#[cfg(not(feature = "browser"))]
+mod imp {
+    use super::Verification;
+    use crate::config::BrowserOptions;
+    use crate::http::{HttpClient, Request};
+
+    pub struct Verifier;
+
+    impl Verifier {
+        pub async fn launch(
+            _: &BrowserOptions,
+            _: HttpClient,
+            _: Option<String>,
+            _: bool,
+        ) -> Result<Self, String> {
+            Err("msscan was built without the `browser` feature".into())
+        }
+        pub async fn verify(&self, _: &Request, _: &str, _: bool) -> Result<Verification, String> {
+            Ok(Verification::default())
+        }
+        pub async fn close(&self) {}
+    }
+}

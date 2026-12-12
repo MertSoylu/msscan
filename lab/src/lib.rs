@@ -6,6 +6,7 @@
 //! 127.0.0.1 only. **Never expose this to a network.**
 
 pub mod common;
+pub mod db;
 pub mod safe;
 pub mod vulnerable;
 
@@ -51,4 +52,11 @@ pub async fn spawn_vulnerable() -> Lab {
 
 pub async fn spawn_safe() -> Lab {
     serve(safe::router()).await
+}
+
+/// Raw reflection protected only by a strict CSP: a browser will not run
+/// the payload. Used to show that reflection alone is never reported as
+/// proven.
+pub async fn spawn_csp_protected() -> Lab {
+    serve(safe::csp_router()).await
 }

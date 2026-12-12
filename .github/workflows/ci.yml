@@ -38,8 +38,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: clippy (without the browser feature)
+        if: runner.os == 'Linux'
+        run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+        env:
+          # Linux runners ship Google Chrome: the XSS browser-verification
+          # tests must run there. On macOS/Windows they run when Chrome is found.
+          MSSCAN_REQUIRE_CHROME: ${{ runner.os == 'Linux' && '1' || '' }}
+          # Ubuntu 24.04 runners restrict the user namespaces Chrome's sandbox needs.
+          MSSCAN_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
 
   package:
     name: publish dry-run
