@@ -96,6 +96,31 @@ impl Scope {
         rules.join(", ")
     }
 
+    /// A JavaScript boolean expression (for a PAC script) that is true when
+    /// the lower-cased host in variable `h` is in scope.
+    pub fn pac_condition(&self, h: &str) -> String {
+        let parts: Vec<String> = self
+            .rules
+            .iter()
+            .map(|r| match r {
+                Rule::Host(host) => {
+                    let host = host.trim_start_matches('[').trim_end_matches(']');
+                    format!("{h} == {}", js_string(host))
+                }
+                Rule::Wildcard(s) => format!(
+                    "({h} == {} || dnsDomainIs({h}, {}))",
+                    js_string(s),
+                    js_string(&format!(".{s}"))
+                ),
+            })
+            .collect();
+        if parts.is_empty() {
+            "false".into()
+        } else {
+            parts.join(" || ")
+        }
+    }
+
     pub fn describe(&self) -> Vec<String> {
         self.rules
             .iter()
@@ -107,12 +132,29 @@ impl Scope {
     }
 }
 
+/// A JSON/JavaScript string literal.
+fn js_string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn pac_condition_matches_scope_rules() {
+        let mut s = Scope::for_target(&u("https://app.example.com/"));
+        s.add("*.api.example.org").unwrap();
+        assert_eq!(
+            s.pac_condition("h"),
+            r#"h == "app.example.com" || (h == "api.example.org" || dnsDomainIs(h, ".api.example.org"))"#
+        );
+        let v6 = Scope::for_target(&u("http://[::1]:8080/"));
+        assert_eq!(v6.pac_condition("h"), r#"h == "::1""#);
     }
 
     #[test]

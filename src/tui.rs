@@ -396,6 +396,9 @@ pub async fn run(scanner: Scanner) -> anyhow::Result<ScanReport> {
                 if st.handle_key(&k) == KeyAction::Quit {
                     if result.is_none() {
                         scan.abort();
+                        // Wait for the cancelled scan to be dropped, so that
+                        // headless Chrome is killed and its profile removed.
+                        let _ = (&mut scan).await;
                         break Err(anyhow::anyhow!("scan aborted by user"));
                     }
                     break Ok(());

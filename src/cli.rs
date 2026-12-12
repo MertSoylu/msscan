@@ -339,7 +339,15 @@ async fn run_plain(
             env!("CARGO_PKG_VERSION")
         );
     }
-    let report = scanner.run(sink).await;
+    // Ctrl-C drops the scan future, which kills headless Chrome and removes
+    // its temporary profile, instead of the process dying mid-way.
+    let report = tokio::select! {
+        r = scanner.run(sink) => r,
+        _ = tokio::signal::ctrl_c() => {
+            printer.abort();
+            return Err(anyhow::anyhow!("scan interrupted (Ctrl-C)"));
+        }
+    };
     let _ = printer.await;
     report
 }
