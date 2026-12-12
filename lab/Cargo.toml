@@ -1,0 +1,9 @@
+[package]
+name = "msscan-lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Deliberately vulnerable web app used by msscan's integration tests. Never expose it to a network."
+license = "MIT"
+
+[dependencies]
