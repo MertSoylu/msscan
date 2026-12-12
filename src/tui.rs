@@ -32,7 +32,45 @@ struct State {
     elapsed_at_end: Option<Duration>,
 }
 
+/// What a key press asks the UI loop to do.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyAction {
+    Quit,
+    None,
+}
+
 impl State {
+    fn new(target: String, max_pages: u64) -> Self {
+        State {
+            target,
+            max_pages,
+            phase: Phase::Crawling,
+            findings: Vec::new(),
+            list: ListState::default(),
+            log: VecDeque::new(),
+            running: Vec::new(),
+            finished: Vec::new(),
+            started: Instant::now(),
+            elapsed_at_end: None,
+        }
+    }
+
+    fn handle_key(&mut self, k: &KeyEvent) -> KeyAction {
+        if is_quit(k) {
+            return KeyAction::Quit;
+        }
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.move_sel(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_sel(1),
+            KeyCode::PageUp => self.move_sel(-10),
+            KeyCode::PageDown => self.move_sel(10),
+            KeyCode::Home | KeyCode::Char('g') => self.move_sel(i64::MIN / 2),
+            KeyCode::End | KeyCode::Char('G') => self.move_sel(i64::MAX / 2),
+            _ => {}
+        }
+        KeyAction::None
+    }
+
     fn apply(&mut self, ev: ScanEvent) {
         match ev {
             ScanEvent::Phase(p) => self.phase = p,
@@ -74,7 +112,9 @@ impl State {
             return;
         }
         let cur = self.list.selected().unwrap_or(0) as i64;
-        let next = (cur + delta).clamp(0, self.findings.len() as i64 - 1);
+        let next = cur
+            .saturating_add(delta)
+            .clamp(0, self.findings.len() as i64 - 1);
         self.list.select(Some(next as usize));
     }
 
@@ -309,18 +349,10 @@ fn is_quit(k: &KeyEvent) -> bool {
 pub async fn run(scanner: Scanner) -> anyhow::Result<ScanReport> {
     let stats = scanner.stats();
     let progress = scanner.progress();
-    let mut st = State {
-        target: scanner.config().target.to_string(),
-        max_pages: scanner.config().max_pages as u64,
-        phase: Phase::Crawling,
-        findings: Vec::new(),
-        list: ListState::default(),
-        log: VecDeque::new(),
-        running: Vec::new(),
-        finished: Vec::new(),
-        started: Instant::now(),
-        elapsed_at_end: None,
-    };
+    let mut st = State::new(
+        scanner.config().target.to_string(),
+        scanner.config().max_pages as u64,
+    );
     let (sink, mut rx) = EventSink::channel();
     let mut scan = tokio::spawn(scanner.run(sink));
 
@@ -361,19 +393,12 @@ pub async fn run(scanner: Scanner) -> anyhow::Result<ScanReport> {
                 }
             },
             Some(k) = key_rx.recv() => {
-                if is_quit(&k) {
+                if st.handle_key(&k) == KeyAction::Quit {
                     if result.is_none() {
                         scan.abort();
                         break Err(anyhow::anyhow!("scan aborted by user"));
                     }
                     break Ok(());
-                }
-                match k.code {
-                    KeyCode::Up | KeyCode::Char('k') => st.move_sel(-1),
-                    KeyCode::Down | KeyCode::Char('j') => st.move_sel(1),
-                    KeyCode::PageUp => st.move_sel(-10),
-                    KeyCode::PageDown => st.move_sel(10),
-                    _ => {}
                 }
             },
             _ = tick.tick() => {},
@@ -383,4 +408,182 @@ pub async fn run(scanner: Scanner) -> anyhow::Result<ScanReport> {
     ratatui::restore();
     outcome?;
     result.unwrap_or_else(|| Err(anyhow::anyhow!("scan did not finish")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finding::Location;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn finding(rule: &str, title: &str, sev: Severity, conf: Confidence, param: &str) -> Finding {
+        let mut b = Finding::builder(
+            rule,
+            title,
+            Location {
+                url: format!("https://a.test/p?{param}=1"),
+                method: "GET".into(),
+                parameter: Some(param.into()),
+            },
+        )
+        .severity(sev)
+        .confidence(conf)
+        .summary(format!("summary of {title}"))
+        .observe("first observation")
+        .curl("curl -sS 'https://a.test/p?x=1'\ncurl -sS 'https://a.test/p?x=2'")
+        .cwe(89);
+        if rule == "headers.csp-missing" {
+            b = b.hardening();
+        }
+        b.build()
+    }
+
+    fn render(st: &mut State, w: u16, h: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let stats = Stats::default();
+        let progress = Progress::default();
+        term.draw(|f| draw(f, st, &stats, &progress)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sample() -> State {
+        let mut st = State::new("https://a.test/".into(), 200);
+        for f in [
+            finding(
+                "sqli.injection",
+                "SQL injection in `id`",
+                Severity::Critical,
+                Confidence::Confirmed,
+                "id",
+            ),
+            finding(
+                "xss.reflected",
+                "Reflected XSS in `q`",
+                Severity::High,
+                Confidence::Confirmed,
+                "q",
+            ),
+            finding(
+                "sqli.injection",
+                "Possible SQL injection in `n`",
+                Severity::High,
+                Confidence::Unverified,
+                "n",
+            ),
+            finding(
+                "headers.csp-missing",
+                "CSP header is missing",
+                Severity::Low,
+                Confidence::Confirmed,
+                "z",
+            ),
+        ] {
+            st.apply(ScanEvent::Finding(Box::new(f)));
+        }
+        st
+    }
+
+    #[test]
+    fn renders_counts_findings_and_evidence() {
+        let mut st = sample();
+        st.apply(ScanEvent::Info("crawl finished".into()));
+        let screen = render(&mut st, 140, 40);
+        assert!(screen.contains("proven 2"), "{screen}");
+        assert!(screen.contains("unverified 1"));
+        assert!(screen.contains("info 1"));
+        assert!(screen.contains("[crawling]"));
+        assert!(screen.contains("crawl finished"));
+        // Severity and title never run together.
+        assert!(
+            screen.contains("critical SQL injection in `id`"),
+            "{screen}"
+        );
+        assert!(screen.contains("high     Reflected XSS"));
+        assert!(screen.contains("UNVERIF"));
+        // The first finding is selected and its evidence is shown, one
+        // reproduce command per line.
+        assert!(screen.contains("summary of SQL injection in `id`"));
+        let curls: Vec<&str> = screen.lines().filter(|l| l.contains("curl -sS")).collect();
+        assert_eq!(curls.len(), 2, "{screen}");
+        assert!(screen.contains("CWE-89"));
+    }
+
+    #[test]
+    fn done_phase_shows_completion_in_the_title() {
+        let mut st = sample();
+        st.apply(ScanEvent::Phase(Phase::Done));
+        let screen = render(&mut st, 140, 40);
+        assert!(screen.contains("scan complete"));
+        assert!(screen.contains("[done]"));
+        assert!(screen.contains("100%"));
+    }
+
+    #[test]
+    fn confirmed_finding_replaces_its_unverified_twin() {
+        let mut st = State::new("https://a.test/".into(), 10);
+        st.apply(ScanEvent::Finding(Box::new(finding(
+            "xss.reflected",
+            "Possible XSS in `q`",
+            Severity::High,
+            Confidence::Unverified,
+            "q",
+        ))));
+        st.apply(ScanEvent::Finding(Box::new(finding(
+            "xss.reflected",
+            "Reflected XSS in `q`",
+            Severity::High,
+            Confidence::Confirmed,
+            "q",
+        ))));
+        assert_eq!(st.findings.len(), 1);
+        assert_eq!(st.findings[0].confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn keys_move_selection_within_bounds_and_quit() {
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let mut st = sample();
+        assert_eq!(st.list.selected(), Some(0));
+        st.handle_key(&key(KeyCode::Up));
+        assert_eq!(st.list.selected(), Some(0));
+        st.handle_key(&key(KeyCode::Down));
+        assert_eq!(st.list.selected(), Some(1));
+        st.handle_key(&key(KeyCode::PageDown));
+        assert_eq!(st.list.selected(), Some(3));
+        st.handle_key(&key(KeyCode::Home));
+        assert_eq!(st.list.selected(), Some(0));
+        st.handle_key(&key(KeyCode::End));
+        assert_eq!(st.list.selected(), Some(3));
+        assert_eq!(st.handle_key(&key(KeyCode::Char('x'))), KeyAction::None);
+        assert_eq!(st.handle_key(&key(KeyCode::Char('q'))), KeyAction::Quit);
+        assert_eq!(st.handle_key(&key(KeyCode::Esc)), KeyAction::Quit);
+        assert_eq!(
+            st.handle_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            KeyAction::Quit
+        );
+        // No findings: keys are harmless.
+        let mut empty = State::new("https://a.test/".into(), 10);
+        empty.handle_key(&key(KeyCode::Down));
+        assert_eq!(empty.list.selected(), None);
+    }
+
+    #[test]
+    fn tiny_and_empty_terminals_do_not_panic() {
+        let mut st = sample();
+        for (w, h) in [(1, 1), (10, 3), (40, 12), (80, 24)] {
+            render(&mut st, w, h);
+        }
+        let mut empty = State::new("https://a.test/".into(), 10);
+        let screen = render(&mut empty, 100, 30);
+        assert!(screen.contains("No findings yet"));
+    }
 }
