@@ -72,7 +72,8 @@ impl Default for BrowserOptions {
         BrowserOptions {
             enabled: true,
             chrome_path: std::env::var_os("MSSCAN_CHROME").map(PathBuf::from),
-            no_sandbox: std::env::var_os("MSSCAN_CHROME_NO_SANDBOX").is_some(),
+            no_sandbox: std::env::var_os("MSSCAN_CHROME_NO_SANDBOX")
+                .is_some_and(|v| !v.is_empty() && v != "0"),
         }
     }
 }

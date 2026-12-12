@@ -6,6 +6,7 @@
 //!
 //! **Only scan systems you own or are explicitly authorized to test.**
 
+pub mod browser;
 pub mod checks;
 pub mod cli;
 pub mod config;

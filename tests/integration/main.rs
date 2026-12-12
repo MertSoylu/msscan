@@ -9,4 +9,6 @@ mod common;
 mod exposed;
 mod headers;
 mod redirect;
+mod sqli;
+mod xss;
 mod zero_false_positives;
