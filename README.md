@@ -12,8 +12,9 @@ level. No false alarms — only proof.
 [![CI](https://github.com/MertSoylu/msscan/actions/workflows/ci.yml/badge.svg)](https://github.com/MertSoylu/msscan/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 
-<!-- Demo GIF goes here: record it with `vhs docs/demo.tape` and embed docs/demo.gif -->
-> 🎬 *Demo GIF coming soon.*
+<p align="center">
+  <img src="docs/demo.gif" alt="msscan scanning the local vulnerable lab: 20 proven findings in 14 seconds, each with evidence and a reproducing curl" width="900">
+</p>
 
 > [!WARNING]
 > **Only scan systems you own or are explicitly authorized to test.**
@@ -75,6 +76,12 @@ msscan https://staging.example.com
 On a terminal you get a live dashboard (progress, request count, findings and
 their evidence). When the output is not a TTY — CI, pipes — msscan switches to
 plain line output automatically (`--no-tui` forces it).
+
+| Scanning | Browsing the proof |
+|---|---|
+| ![msscan TUI while the checks run](docs/tui-scanning.png) | ![msscan TUI showing the evidence and curl of a SQL injection](docs/tui-finding.png) |
+
+*Recorded against the local lab with [`docs/demo.tape`](docs/demo.tape).*
 
 ```sh
 # Reports for humans, machines and GitHub code scanning

@@ -172,11 +172,20 @@ fn draw(f: &mut Frame, st: &mut State, stats: &Stats, progress: &Progress) {
         Phase::Done => (1.0, "scan complete — q to exit, ↑/↓ to browse".into()),
     };
     f.render_widget(
+        // The status text lives in the title: a label drawn over the bar is
+        // hard to read in many terminal themes.
         Gauge::default()
-            .block(Block::default().borders(Borders::ALL).title(" progress "))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" progress · {label} ")),
+            )
             .gauge_style(Style::default().fg(Color::Cyan))
             .ratio(ratio)
-            .label(label),
+            .label(Span::styled(
+                format!("{:.0}%", ratio * 100.0),
+                Style::default().add_modifier(Modifier::BOLD),
+            )),
         rows[1],
     );
 
@@ -199,7 +208,7 @@ fn draw(f: &mut Frame, st: &mut State, stats: &Stats, progress: &Progress) {
             ListItem::new(Line::from(vec![
                 tag,
                 Span::raw(" "),
-                Span::styled(format!("{:<8}", x.severity.as_str()), sev_style(x.severity)),
+                Span::styled(format!("{:<9}", x.severity.as_str()), sev_style(x.severity)),
                 Span::raw(x.title.clone()),
             ]))
         })
@@ -268,10 +277,13 @@ fn draw_detail(f: &mut Frame, st: &State, area: Rect) {
     }
     if !x.curl.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(Line::styled(
-            x.curl.clone(),
-            Style::default().fg(Color::Cyan),
-        ));
+        // One Line per command: a `\n` inside a Line is not a line break.
+        for cmd in x.curl.lines() {
+            lines.push(Line::styled(
+                cmd.to_string(),
+                Style::default().fg(Color::Cyan),
+            ));
+        }
     }
     if !x.cwe.is_empty() {
         let cwes: Vec<String> = x.cwe.iter().map(|c| format!("CWE-{c}")).collect();
