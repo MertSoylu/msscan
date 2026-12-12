@@ -224,6 +224,10 @@ mod imp {
                 b = b.arg(format!("--proxy-server={p}"));
             }
             b = b.arg(format!("--user-agent={}", client.user_agent()));
+            b = b.arg(format!(
+                "--host-resolver-rules={}",
+                client.scope().chrome_host_resolver_rules()
+            ));
             let config = b.build()?;
             let (browser, mut handler) = Browser::launch(config)
                 .await

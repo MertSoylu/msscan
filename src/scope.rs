@@ -76,6 +76,26 @@ impl Scope {
         })
     }
 
+    /// A Chrome `--host-resolver-rules` value that makes every host name
+    /// outside the scope unresolvable. Page requests leaving the scope are
+    /// already blocked by request interception; this also stops anything
+    /// the browser itself might try to reach (background services).
+    /// IP literals are never resolved, so they need no rule.
+    pub fn chrome_host_resolver_rules(&self) -> String {
+        let mut rules = vec!["MAP * ~NOTFOUND".to_string()];
+        for r in &self.rules {
+            match r {
+                Rule::Host(h) if !h.contains([':', '[']) => rules.push(format!("EXCLUDE {h}")),
+                Rule::Wildcard(s) => {
+                    rules.push(format!("EXCLUDE {s}"));
+                    rules.push(format!("EXCLUDE *.{s}"));
+                }
+                Rule::Host(_) => {}
+            }
+        }
+        rules.join(", ")
+    }
+
     pub fn describe(&self) -> Vec<String> {
         self.rules
             .iter()
@@ -93,6 +113,18 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn chrome_resolver_rules_only_resolve_scope_hosts() {
+        let mut s = Scope::for_target(&u("https://app.example.com/"));
+        s.add("*.api.example.org").unwrap();
+        assert_eq!(
+            s.chrome_host_resolver_rules(),
+            "MAP * ~NOTFOUND, EXCLUDE app.example.com, EXCLUDE api.example.org, EXCLUDE *.api.example.org"
+        );
+        let local = Scope::for_target(&u("http://[::1]:8080/"));
+        assert_eq!(local.chrome_host_resolver_rules(), "MAP * ~NOTFOUND");
     }
 
     #[test]
