@@ -8,6 +8,7 @@ mod cli;
 mod common;
 mod exposed;
 mod headers;
+mod preflight;
 mod redirect;
 mod sqli;
 mod vibe;

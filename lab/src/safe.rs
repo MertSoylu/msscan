@@ -17,6 +17,12 @@ pub fn router() -> Router {
         .route("/", get(index))
         // Only same-site relative paths are followed.
         .route("/redirect", get(safe_redirect))
+        // Not linked from anywhere: a start URL that sends every visitor to
+        // another site (like example.com -> www.example.com).
+        .route(
+            "/moved-away",
+            get(|| async { crate::common::redirect("https://msscan-canary.example/home") }),
+        )
         .route("/go", get(safe_meta_refresh))
         // Reflects the value in the page but never redirects with it.
         .route("/echo", get(echo_next))
