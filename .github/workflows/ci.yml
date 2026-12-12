@@ -44,9 +44,9 @@ jobs:
       - name: test
         run: cargo test --workspace --locked
         env:
-          # Linux runners ship Google Chrome: the XSS browser-verification
-          # tests must run there. On macOS/Windows they run when Chrome is found.
-          MSSCAN_REQUIRE_CHROME: ${{ runner.os == 'Linux' && '1' || '' }}
+          # GitHub's Linux, macOS and Windows runners all ship Google Chrome:
+          # the XSS browser-verification tests must run on every OS.
+          MSSCAN_REQUIRE_CHROME: '1'
           # Ubuntu 24.04 runners restrict the user namespaces Chrome's sandbox needs.
           MSSCAN_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
 
