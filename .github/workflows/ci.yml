@@ -50,6 +50,16 @@ jobs:
           # Ubuntu 24.04 runners restrict the user namespaces Chrome's sandbox needs.
           MSSCAN_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
 
+  actionlint:
+    name: workflow lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint (with shellcheck)
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+
   package:
     name: publish dry-run
     runs-on: ubuntu-latest
