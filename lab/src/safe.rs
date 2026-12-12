@@ -58,7 +58,7 @@ fn is_local_path(p: &str) -> bool {
 }
 
 async fn index() -> Response {
-    let body = r#"<h1>Safe lab</h1><script type="module" src="/assets/app.js"></script>
+    let body = r#"<h1>Safe lab</h1><script type="module" src="/assets/app.js"></script><script src="/assets/vendor.js"></script>
 <ul>
   <li><a href="/redirect?next=/home">redirect</a></li>
   <li><a href="/go?url=/home">meta refresh</a></li>

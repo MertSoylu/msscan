@@ -22,6 +22,13 @@ fn assert_masked(r: &ScanReport) {
         ] {
             assert!(!out.contains(secret), "unmasked secret in output");
         }
+        for secret in vibe::valid_keys()
+            .all()
+            .into_iter()
+            .chain(vibe::revoked_keys().all())
+        {
+            assert!(!out.contains(secret), "unmasked provider key in output");
+        }
     }
 }
 
@@ -81,7 +88,8 @@ async fn leaked_keys_are_verified_with_identity_endpoints() {
     let r = scan(config(&lab, &["secrets"])).await;
     let found = proven(&r, "secrets.leaked");
     let titles: Vec<&str> = found.iter().map(|f| f.title.as_str()).collect();
-    assert_eq!(found.len(), 3, "{titles:?}\n{:#?}", r.findings);
+    // 2 GitHub + AWS from app.js, 7 providers from vendor.js.
+    assert_eq!(found.len(), 10, "{titles:?}\n{:#?}", r.findings);
     for f in &found {
         assert_confirmed(f);
     }
@@ -100,12 +108,47 @@ async fn leaked_keys_are_verified_with_identity_endpoints() {
             .iter()
             .any(|f| f.evidence.summary.contains("lab-deployer"))
     );
-    // The revoked Stripe key was rejected by the provider: not reported.
-    assert!(
+    // The revoked Stripe key next to the valid one was rejected by the
+    // provider: only the valid one is reported.
+    assert_eq!(
         with_rule(&r, "secrets.leaked")
             .iter()
-            .all(|f| !f.title.contains("Stripe"))
+            .filter(|f| f.title.contains("Stripe"))
+            .count(),
+        1
     );
+    assert_masked(&r);
+}
+
+#[tokio::test]
+async fn every_provider_is_verified_through_its_identity_endpoint() {
+    let lab = msscan_lab::spawn_vulnerable().await;
+    let r = scan(config(&lab, &["secrets"])).await;
+    let found = proven(&r, "secrets.leaked");
+    let expect = [
+        ("GitLab token", "lab-ci"),
+        ("Stripe live secret key", "acct_lab"),
+        ("OpenAI API key", "model list returned"),
+        ("Anthropic API key", "model list returned"),
+        ("Slack token", "lab-team"),
+        ("SendGrid API key", "scopes returned"),
+        ("Hugging Face token", "lab-hf"),
+    ];
+    for (name, identity) in expect {
+        let f = found
+            .iter()
+            .find(|f| f.title.starts_with(name) && f.location.url.ends_with("/assets/vendor.js"))
+            .unwrap_or_else(|| panic!("{name} not proven: {:#?}", r.findings));
+        assert_confirmed(f);
+        assert!(
+            f.evidence.summary.contains(identity),
+            "{name}: {}",
+            f.evidence.summary
+        );
+        // The reproduce command re-extracts the key instead of printing it.
+        assert!(f.curl.contains("grep -oE"), "{}", f.curl);
+        assert!(f.curl.contains("/mock/"), "{}", f.curl);
+    }
     assert_masked(&r);
 }
 
@@ -116,7 +159,9 @@ async fn without_verification_keys_are_only_unverified() {
     c.verify_keys = false;
     let r = scan(c).await;
     let all = with_rule(&r, "secrets.leaked");
-    assert_eq!(all.len(), 3, "{:#?}", r.findings);
+    // 10 live keys + the revoked Stripe key: nothing can be told apart
+    // without asking the provider, so all are candidates.
+    assert_eq!(all.len(), 11, "{:#?}", r.findings);
     assert!(all.iter().all(|f| f.confidence == Confidence::Unverified));
     assert_eq!(r.external_requests, 0);
     assert_masked(&r);

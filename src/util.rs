@@ -20,16 +20,38 @@ pub fn number(digits: u32) -> u64 {
 
 /// Mask a secret so it can be printed: keeps a short prefix and suffix.
 pub fn mask(secret: &str) -> String {
+    match mask_parts(secret) {
+        Some((start, end)) => format!("{start}…{end}"),
+        None => "*".repeat(secret.chars().count().max(4)),
+    }
+}
+
+/// The start and end that [`mask`] leaves visible, or `None` when the whole
+/// value is hidden.
+pub fn mask_parts(secret: &str) -> Option<(String, String)> {
     let chars: Vec<char> = secret.chars().collect();
     let n = chars.len();
     if n <= 8 {
-        return "*".repeat(n.max(4));
+        return None;
     }
     let keep_start = (n / 6).clamp(2, 8);
     let keep_end = 4.min(n / 8).max(2);
-    let start: String = chars[..keep_start].iter().collect();
-    let end: String = chars[n - keep_end..].iter().collect();
-    format!("{start}…{end}")
+    Some((
+        chars[..keep_start].iter().collect(),
+        chars[n - keep_end..].iter().collect(),
+    ))
+}
+
+/// Escape a literal for a POSIX extended regular expression (`grep -E`).
+pub fn ere_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if ".[]{}()\\*+?^$|".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Quote a string for a POSIX shell.

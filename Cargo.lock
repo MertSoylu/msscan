@@ -1807,6 +1807,7 @@ name = "msscan-lab"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "fastrand",
  "rusqlite",
  "serde",
  "serde_json",
