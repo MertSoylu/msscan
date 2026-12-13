@@ -53,12 +53,10 @@ fn block(out: &mut String, f: &Finding, color: bool) {
     for o in f.evidence.observations.iter().take(6) {
         let _ = writeln!(out, "      · {o}");
     }
-    if !f.curl.is_empty() {
-        let _ = writeln!(
-            out,
-            "    reproduce: {}",
-            paint(&f.curl, Color::Cyan, color, false)
-        );
+    // Multi-command reproductions stay aligned under the first command.
+    for (i, cmd) in f.curl.lines().enumerate() {
+        let label = if i == 0 { "reproduce: " } else { "           " };
+        let _ = writeln!(out, "    {label}{}", paint(cmd, Color::Cyan, color, false));
     }
     let _ = writeln!(out);
 }
@@ -127,5 +125,23 @@ mod tests {
         assert!(s.contains("INFORMATIONAL (1)"));
         assert!(!s.contains('\u{1b}'));
         assert!(super::render(&r, true).contains('\u{1b}'));
+    }
+}
+
+#[cfg(test)]
+mod reproduce_tests {
+    use super::render;
+
+    #[test]
+    fn multi_line_reproduce_commands_are_aligned() {
+        let mut r = crate::report::fixtures::report();
+        r.findings[0].curl = "curl -sS 'https://a.test/1'\ncurl -sS 'https://a.test/2'".into();
+        let out = render(&r, false);
+        assert!(
+            out.contains(
+                "    reproduce: curl -sS 'https://a.test/1'\n               curl -sS 'https://a.test/2'\n"
+            ),
+            "{out}"
+        );
     }
 }

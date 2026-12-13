@@ -13,7 +13,7 @@ level. No false alarms — only proof.
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 
 <p align="center">
-  <img src="docs/demo.gif" alt="msscan scanning the local vulnerable lab: 20 proven findings in 14 seconds, each with evidence and a reproducing curl" width="900">
+  <img src="docs/demo.gif" alt="msscan scanning the local vulnerable lab: 28 proven findings in about 15 seconds, each with evidence and a reproducing curl" width="900">
 </p>
 
 > [!WARNING]
@@ -61,7 +61,8 @@ cargo install --git https://github.com/MertSoylu/msscan msscan
 ```
 
 **Chrome for XSS proof** — msscan drives a headless Chrome/Chromium to confirm
-that an XSS payload really executes. Any recent Chrome, Chromium or Edge
+that an XSS payload really executes. Chrome uses `--proxy` when given,
+otherwise the `HTTP(S)_PROXY`/`NO_PROXY` environment variables. Any recent Chrome, Chromium or Edge
 works; msscan finds it automatically, or point it at one with
 `--chrome /path/to/chrome` or `MSSCAN_CHROME`. Without a browser the scan still
 runs, and XSS candidates are listed as *unverified*. In containers running as
@@ -96,7 +97,10 @@ msscan https://staging.example.com --fail-on high --no-tui
 ```
 
 Exit codes: `0` nothing proven at or above `--fail-on` (default `low`),
-`1` proven findings, `2` error. Run `msscan --help` for every option.
+`1` proven findings, `2` error. A target that cannot be reached, or whose
+start URL redirects outside the scope, is an error (with a hint such as
+`add --scope www.example.com`), never an empty "clean" scan. Ctrl-C (or `q`
+in the dashboard) stops the scan cleanly. Run `msscan --help` for every option.
 
 ### Sample output
 
@@ -104,34 +108,37 @@ Against the deliberately vulnerable lab in this repository (abridged; the lab po
 
 ```text
 msscan 2.0.0 — http://127.0.0.1:8001/
-18 pages · 3 scripts · 15 injection points · 358 requests · 5.3s · browser verification: on
+19 pages · 4 scripts · 16 injection points · 391 requests · 6.4s · browser verification: on
 
-PROVEN VULNERABILITIES (20)
+PROVEN VULNERABILITIES (28)
   CRITICAL GitHub token exposed in JavaScript bundle — GET http://127.0.0.1:8001/assets/app.js
     id: MSS-SECRETS-16f5a431  confidence: confirmed
     evidence: GitHub token `ghp_L4…f6Gh` is live: the provider's read-only identity endpoint accepted it (GitHub user `lab-bot`).
       · found `ghp_L4…f6Gh` in JavaScript bundle http://127.0.0.1:8001/assets/app.js (line 10)
-    reproduce: KEY=$(curl -s http://127.0.0.1:8001/assets/app.js | grep -oE '(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})' | head -1); curl -s http://127.0.0.1:8001/mock/github/user -H "Authorization: Bearer $KEY"
+      · verification: GitHub user `lab-bot`
+    reproduce: KEY=$(curl -s http://127.0.0.1:8001/assets/app.js | grep -oE '(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})' | grep -E '^ghp_L4.*f6Gh$' | head -1); curl -s http://127.0.0.1:8001/mock/github/user -H "Authorization: Bearer $KEY"
 
-  CRITICAL SQL injection in `id` — GET http://127.0.0.1:8001/product?id=1+AND+3623%3D3623 [id]
+  CRITICAL SQL injection in `id` — GET http://127.0.0.1:8001/product?id=1+AND+7050%3D7050 [id]
     id: MSS-SQLI-34392984  confidence: confirmed
     evidence: Parameter `id` is injectable: error-based and boolean-blind independently confirm it (SQLite).
       · error-based: appending `'` produces a SQLite error (`unrecognized token: "`) absent from the baseline; reproduced twice
-      · boolean-blind: `1 AND 3623=3623` matches the baseline (similarity 1.00) while `1 AND 3623=4746` differs (similarity 0.71, status 200→404); consistent over 3 rounds with fresh values, page noise 0.00
-    reproduce: curl -sS -i -g 'http://127.0.0.1:8001/product?id=1+AND+3623%3D3623'
+      · boolean-blind: `1 AND 7050=7050` matches the baseline (similarity 1.00) while `1 AND 7050=3391` differs (similarity 0.71, status 200→404); consistent over 3 rounds with fresh values, page noise 0.00
+    reproduce: curl -sS -i -g 'http://127.0.0.1:8001/product?id=1%27'
+               curl -sS -i -g 'http://127.0.0.1:8001/product?id=1+AND+7050%3D7050'
+               curl -sS -i -g 'http://127.0.0.1:8001/product?id=1+AND+7050%3D3391'
 
   HIGH     Supabase table `profiles` leaks sensitive data to anyone (RLS not enforced) — GET http://127.0.0.1:8001/supabase/rest/v1/profiles?select=*&limit=1
-  HIGH     Reflected XSS in `cb` — GET http://127.0.0.1:8001/widget?cb=%27%3Balert%28612592060%29%3B%2F%2F [cb]
-    evidence: Payload `';alert(612592060);//` executed in headless Chrome on page load, without user interaction: alert(612592060) was called.
+  HIGH     Reflected XSS in `cb` — GET http://127.0.0.1:8001/widget?cb=%27%3Balert%28321372225%29%3B%2F%2F [cb]
+    evidence: Payload `';alert(321372225);//` executed in headless Chrome on page load, without user interaction: alert(321372225) was called.
       · parameter `cb` is reflected unencoded in '-quoted JavaScript string
-      · headless Chrome loaded the response and recorded alert(612592060)
-  MEDIUM   Open redirect via `to` parameter — GET http://127.0.0.1:8001/hop?to=https%3A%2F%2Fmsscan-canary.example%2Freft4yeqd [to]
-      · → 302 Location: /redirect?next=https%3A%2F%2Fmsscan-canary.example%2Freft4yeqd
-      · → 302 Location: https://msscan-canary.example/reft4yeqd
+      · headless Chrome loaded the response and recorded alert(321372225)
+  MEDIUM   Open redirect via `to` parameter — GET http://127.0.0.1:8001/hop?to=https%3A%2F%2Fmsscan-canary.example%2Frokyrnz1o [to]
+      · → 302 Location: /redirect?next=https%3A%2F%2Fmsscan-canary.example%2Frokyrnz1o
+      · → 302 Location: https://msscan-canary.example/rokyrnz1o
   …
 
 UNVERIFIED CANDIDATES (1) — not counted, review manually
-  HIGH     Possible SQL injection in `id` (one technique) — GET http://127.0.0.1:8001/article?id=1+AND+7259%3D7259 [id]
+  HIGH     Possible SQL injection in `id` (one technique) — GET http://127.0.0.1:8001/article?id=1+AND+9127%3D9127 [id]
 
 INFORMATIONAL (7)
   LOW      Content-Security-Policy header is missing — GET http://127.0.0.1:8001/
@@ -183,8 +190,9 @@ behaviour as we understand it — corrections are welcome.
 - **TUI** — live progress, request count and findings with their evidence.
 - **Plain** (`--no-tui`, automatic without a TTY) — `[+]` proven, `[?]` unverified, `[i]` informational.
 - **JSON** (`--json [FILE]`) — the full report, including unverified candidates and hardening notes.
-- **SARIF 2.1.0** (`--sarif [FILE]`) — proven findings only, with stable fingerprints, ready for
-  `github/codeql-action/upload-sarif`.
+- **SARIF 2.1.0** (`--sarif [FILE]`) — proven findings, plus hardening notes at `note` level;
+  unverified candidates are never included. Stable fingerprints, validated against the
+  SARIF 2.1.0 schema, ready for `github/codeql-action/upload-sarif`.
 - **Markdown** (`--report FILE`) — a shareable report.
 
 Every finding has a stable `id` (`MSS-XSS-1a2b3c4d`), `rule_id`, `title`,
@@ -202,8 +210,11 @@ Every finding has a stable `id` (`MSS-XSS-1a2b3c4d`), `rule_id`, `title`,
   `--no-post` disables POST entirely.
 - **Polite by default.** 10 requests/second (`--rate`), 8 concurrent
   requests, 10 s timeout, identifiable User-Agent (`--user-agent` to change).
-- **Scope-locked.** Only the target host is crawled and attacked; extend it
-  explicitly with `--scope api.example.com` or `--scope '*.example.com'`.
+- **Scope-locked.** Only the target host (on any port) is crawled and
+  attacked; extend it explicitly with `--scope api.example.com` or
+  `--scope '*.example.com'`. Headless Chrome is contained too: a generated
+  proxy auto-config sends every out-of-scope request (including the
+  browser's own background traffic) to a closed local port.
   The only requests that leave the scope are the read-only verification calls
   of the vibe-code checks, to the Supabase/Firebase project the target itself
   ships and to key providers' identity endpoints; `--no-backend-probes` and
