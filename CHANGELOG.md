@@ -41,7 +41,17 @@ copy-paste `curl` and a confidence level.
   payloads, no writes to third-party backends.
 - A deliberately vulnerable lab (`lab/`) and its safe twin; every check is
   tested for finding the bug and for staying silent on the fixed version.
-- Release workflow producing Linux, macOS and Windows binaries.
+- A preflight request: an unreachable target, or a start URL that redirects
+  outside the scope, is reported as an error (exit code 2) with an
+  actionable hint instead of producing an empty scan.
+- Headless Chrome is contained to the scope by a generated proxy
+  auto-config and host-resolver rules; cancelled scans (Ctrl-C, `q`) kill
+  Chrome and remove its temporary profile.
+- Reproduce commands for leaked keys select exactly the reported key, even
+  when a file holds several keys of the same kind.
+- Dashboard: Home/End (`g`/`G`) jump to the first/last finding.
+- Release workflow producing Linux, macOS and Windows binaries, with smoke
+  tests and checksums.
 
 ### Removed
 
