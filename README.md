@@ -74,13 +74,17 @@ root, set `MSSCAN_CHROME_NO_SANDBOX=1`.
 msscan https://staging.example.com
 ```
 
-On a terminal you get a live dashboard (progress, request count, findings and
-their evidence). When the output is not a TTY — CI, pipes — msscan switches to
-plain line output automatically (`--no-tui` forces it).
+On a terminal you get a live dashboard: counters for requests, pages, proven,
+unverified and hardening findings, a throughput graph, the findings list with
+severity badges, and the selected finding's evidence, reproduce command and fix.
+`↑↓`/`jk` select, `g`/`G` jump to the first or last finding, `d`/`u` scroll the
+evidence, `q` quits. On narrow terminals the panes stack. When the output is
+not a TTY — CI, pipes — msscan switches to plain line output automatically
+(`--no-tui` forces it).
 
 | Scanning | Browsing the proof |
 |---|---|
-| ![msscan TUI while the checks run](docs/tui-scanning.png) | ![msscan TUI showing the evidence and curl of a SQL injection](docs/tui-finding.png) |
+| ![msscan TUI while the checks run](docs/tui-scanning.png) | ![msscan TUI showing the evidence, reproduce command and fix of a leaked GitHub token](docs/tui-finding.png) |
 
 *Recorded against the local lab with [`docs/demo.tape`](docs/demo.tape).*
 
@@ -187,7 +191,7 @@ behaviour as we understand it — corrections are welcome.
 
 ## Outputs
 
-- **TUI** — live progress, request count and findings with their evidence.
+- **TUI** — live dashboard: counters, throughput, findings with severity badges, and each finding's evidence, reproduce command and fix.
 - **Plain** (`--no-tui`, automatic without a TTY) — `[+]` proven, `[?]` unverified, `[i]` informational.
 - **JSON** (`--json [FILE]`) — the full report, including unverified candidates and hardening notes.
 - **SARIF 2.1.0** (`--sarif [FILE]`) — proven findings, plus hardening notes at `note` level;

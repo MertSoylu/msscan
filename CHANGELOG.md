@@ -34,7 +34,9 @@ copy-paste `curl` and a confidence level.
   OpenAI, Anthropic, Slack, SendGrid, Hugging Face, AWS), verified only with
   each provider's read-only identity endpoint and masked in every output.
 - `headers`: security header and cookie hardening notes, reported separately.
-- Live terminal UI, plain line output (automatic without a TTY), `--json`,
+- Live terminal dashboard (counters, throughput graph, severity badges,
+  evidence with reproduce command and fix, scrollable; panes stack on
+  narrow terminals), plain line output (automatic without a TTY), `--json`,
   `--sarif` (GitHub code scanning), `--report` (Markdown), `--fail-on`.
 - Safety defaults: 10 requests/second (`--rate`), concurrency limit,
   configurable User-Agent, extra headers, proxy support, no destructive
